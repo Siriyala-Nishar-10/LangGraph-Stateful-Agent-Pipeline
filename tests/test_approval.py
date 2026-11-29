@@ -1,27 +1,110 @@
-"""W4D4 skeleton: tests for the approval flow (sub-task 3 of docs/enhancement_plan.md).
 
-Run with:  pytest tests
-"""
 import pytest
 
-TODO = "TODO sub-task 3"
+import approval_graph
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 
-@pytest.mark.skip(reason=TODO)
-def test_run_pauses_before_sending():
-    """A new run stops at the approval node and has not sent the report."""
+def create_test_app(monkeypatch):
+    """Create an isolated graph and track report sending."""
+
+    sent_reports = []
+
+    def fake_send_report(state):
+        sent_reports.append(state.copy())
+        return {"sent": True}
+
+    monkeypatch.setattr(
+        approval_graph, "send_report", fake_send_report
+    )
+
+    app = approval_graph.build_approval_graph(
+        InMemorySaver()
+    )
+
+    return app, sent_reports
 
 
-@pytest.mark.skip(reason=TODO)
-def test_approve_sends_report():
-    """Resuming with "approve" sends the report and returns the final state."""
+def initial_state():
+    return {
+        "question": "What is LangGraph?",
+        "notes": "",
+        "summary": "",
+        "score": 0,
+        "loops": 0,
+        "approved": False,
+        "sent": False,
+    }
 
 
-@pytest.mark.skip(reason=TODO)
-def test_reject_never_sends_report():
-    """Resuming with "reject" ends the run and the report is never sent."""
+def test_run_pauses_before_sending(monkeypatch):
+    app, sent_reports = create_test_app(monkeypatch)
+
+    config = {
+        "configurable": {"thread_id": "test-pause"}
+    }
+
+    app.invoke(initial_state(), config=config)
+
+    snapshot = app.get_state(config)
+
+    assert snapshot.next == ("approval",)
+    assert snapshot.values.get("sent", False) is False
+    assert len(sent_reports) == 0
 
 
-@pytest.mark.skip(reason=TODO)
-def test_unknown_thread_id_does_not_send():
-    """Resuming a thread that was never started must not send anything."""
+def test_approve_sends_report(monkeypatch):
+    app, sent_reports = create_test_app(monkeypatch)
+
+    config = {
+        "configurable": {"thread_id": "test-approve"}
+    }
+
+    app.invoke(initial_state(), config=config)
+
+    result = app.invoke(
+        Command(resume="approve"),
+        config=config
+    )
+
+    assert result["approved"] is True
+    assert result["sent"] is True
+    assert len(sent_reports) == 1
+
+
+def test_reject_never_sends_report(monkeypatch):
+    app, sent_reports = create_test_app(monkeypatch)
+
+    config = {
+        "configurable": {"thread_id": "test-reject"}
+    }
+
+    app.invoke(initial_state(), config=config)
+
+    result = app.invoke(
+        Command(resume="reject"),
+        config=config
+    )
+
+    assert result["approved"] is False
+    assert result["sent"] is False
+    assert len(sent_reports) == 0
+
+
+def test_unknown_thread_id_does_not_send(monkeypatch):
+    app, sent_reports = create_test_app(monkeypatch)
+
+    config = {
+        "configurable": {"thread_id": "unknown-thread"}
+    }
+
+    try:
+        app.invoke(
+            Command(resume="approve"),
+            config=config
+        )
+    except Exception:
+        pass
+
+    assert len(sent_reports) == 0
